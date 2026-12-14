@@ -351,6 +351,7 @@
       : ["", `Seats sold out again on train ${o.train} (${cls(o.cls)})`],
     detect: (o) => ["ok", `New seats on ${fmtDate(o.date)}, booking now`],
     fanout: (o) => ["", `Trying ${o.cars.length} cars at once on train ${o.train}`],
+    blind: (o) => ["", `Booking car ${o.car} on train ${o.train} before the car list shows the seat`],
     reserve_sent: (o) => ["", `Booking request sent for car ${o.car} (${o.ms} ms)`],
     reserve_refused: (o) => ["warn", `Railway refused car ${o.car}: ${o.message || o.status}`],
     settled: (o) => [o.result === "RESERVED" ? "ok" : "warn", `Car ${o.car || "?"}: ${o.result === "RESERVED" ? "reserved" : o.result.toLowerCase()}${o.ms ? ` after ${o.ms} ms` : ""}`],
@@ -417,7 +418,7 @@
     } catch (e) { /* the app may be closing */ }
   }
 
-  const BOOKING = new Set(["availability", "detect", "fanout", "reserve_sent", "reserve_refused", "settled", "held",
+  const BOOKING = new Set(["availability", "detect", "fanout", "blind", "reserve_sent", "reserve_refused", "settled", "held",
     "extra_hold_cancelled", "seats_gone", "missed", "pay_link", "transfer_start", "transfer_attempt", "user_transfer", "hold_end", "paid", "user_cancel_hold",
     "recover_hold"]);
   let filter = "all";

@@ -236,6 +236,86 @@ both = [threading.Thread(target=eng._attach_pay_link, args=(h,)) for _ in range(
 assert made == ["UOP"] and h["pay_url"] == "https://bank.example/?key=1" and "link_dead" not in h, made
 eticket.pay_link_dead, eticket.make_pay_link = real_dead, real_make
 
+
+# ---- A+ (14 Dec): the railway refuses (409) a second booking for a passenger while one is pending, so there is
+#      only ever one booking in flight: exact seats from the car lookup, else one blind booking on the likely car
+class RuleRail(FakeClient):
+    """seats: car -> free seats. blank_lookups: how many car lookups come back empty (the lookup lags new seats)."""
+    def __init__(self, seats, blank_lookups=0):
+        super().__init__()
+        self.seats, self.blank, self.pending, self.sent, self.refused, self.decided = seats, blank_lookups, None, [], 0, {}
+
+    def cars(self, *a):
+        if self.blank:
+            self.blank -= 1
+            return []
+        cars = [{"number": c, "schema": {"service": "3П"}, "places": [str(s) for s in p]} for c, p in self.seats.items() if p]
+        return [{"type": "ПЛАЦ", "tariff": 245140, "cars": cars}] if cars else []
+
+    def reserve(self, payload):
+        item = payload["subItems"][0]
+        car, rng, n = item["trainInfo"]["carNumber"], item["reserveSeatRequirements"]["seatsRange"], len(item["tickets"])
+        self.sent.append((car, rng, n))
+        if self.pending:
+            self.refused += 1
+            raise eticket.EticketError("reserve refused: this passenger already has an active booking", 409, "")
+        lo, _, hi = rng.partition("-")
+        free = sorted(s for s in self.seats.get(car, []) if int(lo) <= s <= int(hi))[:n]
+        FakeClient.last = oid = f"UR{len(self.sent)}"
+        self.pending, self.decided[oid] = oid, (free if len(free) == n else None)
+        if self.decided[oid]:
+            self.seats[car] = [s for s in self.seats[car] if s not in free]
+        return oid
+
+    def seconds_left(self, oid):
+        return 700
+
+
+class RuleLive(FakeLive):
+    def __init__(self, rail):
+        self.rail = rail
+
+    def seen(self, pred, since=0):
+        for oid, seats in self.rail.decided.items():
+            data = {"orderId": oid, "items": [{"tickets": [{"seatNumber": str(s), "seatType": "Н"} for s in seats]}]} if seats else {"orderId": oid}
+            ev = {"state": "PAYMENT_STARTED" if seats else "ORDER_FAILED", "data": data, "_t": time.time()}
+            if pred(ev):
+                if self.rail.pending == oid:
+                    self.rail.pending = None
+                return ev
+        return None
+
+
+def book(seats, people, fresh=True, blank_lookups=0, cached=("13",)):
+    e = Engine(store, Notes())
+    e.client = RuleRail({c: list(s) for c, s in seats.items()}, blank_lookups)
+    e.live = RuleLive(e.client)
+    e._attach_pay_link = lambda hold, attempts=3: True
+    store.state["holds"].clear()
+    store.state["cars"] = {f"056Ж|3П|2099-11-08": {c: {"carType": "ПЛАЦ", "service": "3П"} for c in cached}}
+    tr = store.upsert_trip({"from": {"code": "2900790", "name": "URGENCH"}, "to": {"code": "2900002", "name": "TASHKENT"},
+                            "dates": ["2099-11-08"], "classes": ["3П"], "passengers": [str(p["friendId"]) for p in people],
+                            "mode": "buy"})
+    got = e._book_hit(tr, "2099-11-08", dict(hit, free=sum(len(s) for s in seats.values())), people, fresh=fresh)
+    e.stop()
+    store.state["holds"].clear()
+    return got, e.client.sent, e.client.refused
+
+
+trio = [dict(person, friendId=i) for i in (1, 2, 3)]
+got, sent, refused = book({"13": [], "12": [13]}, trio[:1])
+assert got == {"1"} and sent == [("12", "13-13", 1)] and refused == 0, (got, sent, refused)   # the wrong blind guess is gone
+got, sent, refused = book({"13": [5], "12": []}, trio[:1], blank_lookups=1)
+assert got == {"1"} and sent == [("13", "1-99", 1)] and refused == 0, (got, sent, refused)    # lookup lags: one blind booking
+got, sent, refused = book({"13": [], "12": [13]}, trio[:1], blank_lookups=1)
+assert got == {"1"} and sent == [("13", "1-99", 1), ("12", "13-13", 1)] and refused == 0, (got, sent, refused)
+got, sent, refused = book({"13": [5]}, trio[:1], fresh=False, blank_lookups=1)
+assert sent[0][1] != "1-99", "no blind booking unless the seats just appeared"
+got, sent, refused = book({"10": [7, 8], "12": [20]}, trio, fresh=False)     # 3 people, 2 seats in one car, 1 in another
+assert got == {"1", "2", "3"} and sent == [("10", "7-8", 2), ("12", "20-20", 1)] and refused == 0, (got, sent, refused)
+got, sent, refused = book({"10": [7, 8, 9]}, trio)                             # room for all: one booking
+assert got == {"1", "2", "3"} and sent == [("10", "7-9", 3)] and refused == 0, (got, sent, refused)
+
 eng.stop()
 print("engine logic: all checks passed")
 
@@ -311,3 +391,33 @@ assert trip_after_transfer(["A", "C"], "A", "B") == (["B", "C"], False)
 assert trip_after_transfer(["C", "A"], "A", "B") == (["C", "B"], False), "the new passenger keeps the giver's priority"
 assert trip_after_transfer(["A"], "A", "B", list_ok=False) == (["A"], True), "stopped before the release: no trip edit"
 print("transfer trip edit: all checks passed")
+
+
+# ---- a transfer re-books one try at a time: never two pending for the same people (the railway refuses the 2nd)
+class RuleXRail(RuleRail):
+    def trains(self, *a):
+        return [train]
+
+    def cancel(self, oid):
+        return True
+
+
+class RuleXLive(RuleLive):
+    def wait_for(self, pred, timeout, since=0):
+        return self.seen(pred, since)
+
+
+ex = Engine(store, Notes())
+ex.client = RuleXRail({"10": []})
+ex.live = RuleXLive(ex.client)
+ex.friends = {p: dict(person, friendId=p) for p in ("A", "B")}
+ex.passenger_list = lambda: [{"id": p, "name": p} for p in ("A", "B")]
+tx = store.upsert_trip({"from": {"code": "2900790", "name": "URGENCH"}, "to": {"code": "2900002", "name": "TASHKENT"},
+                        "dates": ["2099-11-08"], "classes": ["3П"], "passengers": ["A"], "mode": "buy"})
+store.state["holds"]["UOX"] = {"order": "UOX", "trip": tx["id"], "date": "2099-11-08", "train": "056Ж", "cls": "3П",
+                               "car": "10", "car_info": {"carType": "ПЛАЦ", "service": "3П"}, "seats": ["12"],
+                               "passengers": ["A"], "total": 245140}
+ok, _ = ex.transfer_hold("UOX", "A", "B")
+assert not ok and ex.client.refused == 0 and len(ex.client.sent) >= 4, (ex.client.sent, ex.client.refused)
+ex.stop()
+print("transfer one at a time: all checks passed")

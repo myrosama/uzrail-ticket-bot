@@ -24,7 +24,7 @@ RED, GREEN, YELLOW, BLUE, MAGENTA, CYAN = "\033[91m", "\033[92m", "\033[93m", "\
 TITLE = "UzRail Bot - live console"
 
 BIG = {
-    "availability": (YELLOW, "SEATS"), "detect": (MAGENTA, "DETECT"), "fanout": (MAGENTA, "FAN-OUT"),
+    "availability": (YELLOW, "SEATS"), "detect": (MAGENTA, "DETECT"), "fanout": (MAGENTA, "FAN-OUT"), "blind": (MAGENTA, "BLIND"),
     "plan": (CYAN, "PLAN"), "cars_retry": (CYAN, "CARS-RETRY"), "reserve_sent": (MAGENTA, "RESERVE"),
     "reserve_refused": (RED, "REFUSED"), "settled": (CYAN, "SETTLED"), "fanout_extra_cancelled": (DIM, "EXTRA-CANCEL"),
     "extra_hold_cancelled": (YELLOW, "EXTRA-CANCEL"),

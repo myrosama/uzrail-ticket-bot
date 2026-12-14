@@ -588,6 +588,7 @@
       : ["", `Seats sold out again on train ${o.train} (${shortClass(o.cls)})`],
     detect: (o) => ["ok", `New seats on ${fmtDay(o.date)}, booking now`],
     fanout: (o) => ["", `Trying ${o.cars.length} cars at once on train ${o.train}`],
+    blind: (o) => ["", `Booking car ${o.car} on train ${o.train} before the car list shows the seat`],
     reserve_sent: (o) => ["", `Booking request sent for car ${o.car} (${o.ms} ms)`],
     reserve_refused: (o) => ["warn", `Railway refused car ${o.car}: ${o.message || o.status}`],
     settled: (o) => [o.result === "RESERVED" ? "ok" : "warn", `Car ${o.car || "?"}: ${o.result === "RESERVED" ? "reserved" : o.result.toLowerCase()}${o.ms ? ` after ${o.ms} ms` : ""}`],
@@ -637,7 +638,7 @@
     if (!f) return ["", r.kind.replace(/_/g, " ")];
     try { return f(r); } catch (e) { return ["", r.kind.replace(/_/g, " ")]; }
   }
-  const BOOKING = new Set(["availability", "detect", "fanout", "reserve_sent", "reserve_refused", "settled", "held",
+  const BOOKING = new Set(["availability", "detect", "fanout", "blind", "reserve_sent", "reserve_refused", "settled", "held",
     "extra_hold_cancelled", "seats_gone", "missed", "pay_link", "transfer_start", "transfer_attempt", "user_transfer", "hold_end", "paid", "user_cancel_hold",
     "recover_hold"]);
   function markOf(r, tone) {

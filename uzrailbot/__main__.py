@@ -300,7 +300,7 @@ def report(n: int = 1):
     if fails:
         print(f"Connection failures: {len(fails)} (resent automatically: {sum(1 for r in fails if r.get('retry'))})")
     print("\nTimeline (availability changes, detections, bookings, holds, payments, errors):")
-    keep = {"availability", "detect", "fanout", "plan", "cars_retry", "reserve_sent", "reserve_refused", "settled",
+    keep = {"availability", "detect", "fanout", "blind", "plan", "cars_retry", "reserve_sent", "reserve_refused", "settled",
             "fanout_extra_cancelled", "seats_gone", "missed", "held", "pay_link", "pay_link_fail", "hold_end",
             "renew_attempt", "paid", "pdf_fail", "book_error", "state", "trip_saved", "user_cancel_hold",
             "returned_from_bank", "recover_cancel", "recover_hold", "check_fail"}

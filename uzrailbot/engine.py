@@ -3,7 +3,9 @@
 Timing facts this design rests on (measured 2026-11-06, see docs/RESEARCH.md):
 - the server closes idle connections after ~1 s -> poll every 0.8 s so connections stay warm;
 - a freed seat shows in the train list ~1.8 s after it is freed; the car lookup lags ~1.6 s more
-  (3-5 s cache) -> when seats JUST appeared, reserve straight on the train's known cars ("fan-out");
+  (3-5 s cache) -> when the lookup can't name the new seats yet, book the train's most likely known car blind;
+- since ~28 Nov the railway refuses (409) a second booking for a passenger while one is pending, so there is
+  only ever ONE booking in flight per passenger: the best bet first (exact seats from the lookup, else blind);
 - reserve answers in ~80 ms, the railway decides ~1.1-2 s later (websocket PAYMENT_STARTED carries
   the whole order with seat numbers, ORDER_FAILED = not held);
 - get-snapshot is rate-limited hard -> never polled;
@@ -26,7 +28,6 @@ from .recorder import rec
 log = logging.getLogger("uzrailbot.engine")
 
 BASE_INTERVAL = 0.8          # seconds between checks of one route+date at speed 1
-MAX_FANOUT = 6               # parallel reserves when seats just appeared
 ATTEMPTS_PER_DETECTION = 3
 HOLD_UPDATE_EVERY = 60       # countdown message refresh
 PAID_STATES = ("PAYMENT_SUCCESS", "ORDER_COMPLETED_SUCCESSFULLY", "ORDER_COMPLETED")
@@ -574,27 +575,16 @@ class Engine:
             if not self._trip_live(trip["id"]):
                 break
             t0 = time.time()
-            known = list(self._cars_cache(number, cls, date).items())[:MAX_FANOUT]
-            orders = {}                      # order id -> (car, who, path)
+            orders = {}                      # order id -> (car, who, path): never more than one, see the header
+            known = list(self._cars_cache(number, cls, date).items())
             # "Keep everyone together" in a sleeping car means one compartment or bay. A blind booking lets the
             # railway pick any seats in the car (user, 10 Nov: kupe seats 20 and 28), so those trips only book
             # exact seats from the car lookup.
             exact_only = trip["together"] and len(party) > 1 and family(cls) in ("kupe", "plaskart", "sv")
-            fan = bool(fresh and known and attempt == 0 and not exact_only)
-            if fan:
-                # The most likely car (seen for this date) goes FIRST, on the connection the check just used
-                # (warm, ~50 ms). Measured 2026-11-07: six parallel reserves on fresh connections took ~1 s.
-                rec.ev("fanout", train=number, cls=cls, cars=[k for k, _ in known])
-                first = {"number": known[0][0], **known[0][1]}
-                oid = self._reserve(trip, hit, first, "1-99", party)
-                if oid:
-                    orders[oid] = (first, party, "fanout")
-            cars_future = self._submit(self._cars_fresh, date, frm, to, number, hit["free"])
-            if fan and len(known) > 1:
-                for oid, car in self._fanout_fire(trip, hit, party, known[1:]):
-                    orders[oid] = (car, party, "fanout")
-            # Don't wait for the fan-out to fail: book the car the lookup names as soon as it answers.
-            groups = cars_future.result() if cars_future is not None else []
+            blind_ok = bool(fresh and known and attempt == 0 and not exact_only)
+            # Ask the lookup once when a blind booking can stand in for it (new seats are often not in it yet);
+            # otherwise give it up to 4 s to catch up.
+            groups = self._cars_fresh(date, frm, to, number, hit["free"], wait=not blind_ok)
             if groups:
                 self._learn(number, groups, date)
             now = time.time()
@@ -602,14 +592,20 @@ class Engine:
             plan = self._plan(groups, cls, trip, party, skip)
             rec.ev("plan", train=number, cls=cls, attempt=attempt + 1,
                    car=plan[0]["number"] if plan else None, seats=plan[1] if plan else None,
-                   ms=round((time.time() - t0) * 1000), fanout_orders=len(orders))
+                   ms=round((time.time() - t0) * 1000), blind=bool(not plan and blind_ok))
             aimed = None                     # (order id, car number, seats) of the reserve aimed at exact seats
-            if plan and plan[0]["number"] not in {c["number"] for c, _, _ in orders.values()}:
+            if plan:                         # the lookup names free seats: book exactly those
                 car, seats, who = plan
                 oid = self._reserve(trip, hit, car, f"{min(seats)}-{max(seats)}", who)
                 if oid:
                     orders[oid] = (car, who, "cars")
                     aimed = (oid, car["number"], seats)
+            elif blind_ok:                   # it can't yet: the car these seats were seen in before, any seat in it
+                first = {"number": known[0][0], **known[0][1]}
+                rec.ev("blind", train=number, cls=cls, car=first["number"])
+                oid = self._reserve(trip, hit, first, "1-99", party)
+                if oid:
+                    orders[oid] = (first, party, "blind")
             if self.client.budget.cooling(eticket.RESERVE_PATH):
                 limited = True               # refused by the railway's rate limit, not taken by someone else
             if not orders:
@@ -657,8 +653,8 @@ class Engine:
                 self.ui.missed(trip, date, hit, "someone else got the seats first")
         return held
 
-    def _cars_fresh(self, date, frm, to, number, expected_free):
-        """Car lookup; its cache can lag the train list by ~1.6 s, so retry 'no seats' for up to 4 s."""
+    def _cars_fresh(self, date, frm, to, number, expected_free, wait=True):
+        """Car lookup; its cache can lag the train list by ~1.6 s, so retry 'no seats' for up to 4 s (wait=False: once)."""
         end = time.time() + 4
         tries = 0
         while True:
@@ -667,7 +663,7 @@ class Engine:
                 groups = self.client.cars(date, frm, to, number)
             except EticketError:
                 groups = []
-            if groups or time.time() > end or not expected_free or self.stop_ev.is_set():
+            if groups or not wait or time.time() > end or not expected_free or self.stop_ev.is_set():
                 if tries > 1:
                     rec.ev("cars_retry", train=number, tries=tries, found=bool(groups))
                 return groups
@@ -713,12 +709,6 @@ class Engine:
                passengers=len(who), ms=round((time.perf_counter() - t0) * 1000))
         self._remember_pending(oid)
         return oid
-
-    def _fanout_fire(self, trip, hit, party, known):
-        """Send a reserve to every given car of the class at once (seat range 1-99: the railway picks)."""
-        fired = list(self.pool.map(
-            lambda kv: (kv[0], kv[1], self._reserve(trip, hit, {"number": kv[0], **kv[1]}, "1-99", party)), known))
-        return [(oid, {"number": no, **info}) for no, info, oid in fired if oid]
 
     def _settle_many(self, orders: dict, t0: float):
         """Wait for every order to be decided; keep the first that holds, cancel any extra holds."""
@@ -975,34 +965,22 @@ class Engine:
             if self.live is not None and self.live.connected:
                 self.live.wait_for(lambda d: eticket._ev_order(d) == oid and d.get("state") in eticket.FAILED_STATES,
                                    timeout=1.5, since=t0 - 1)
-            # The seat becomes bookable ~0.2-0.6 s after the release (measured), so send staggered attempts and
-            # keep the first that holds; _settle_many cancels any extra hold. Two rounds at most.
-            winner = None
-            for rnd in range(2):
-                orders, ts = {}, time.time()
-                for delay in (0.1, 0.5, 0.9, 1.3, 1.8):
-                    time.sleep(max(0.0, ts + delay - time.time()))
-                    new_oid = self._reserve(trip, hit, car, rng, people)
-                    if new_oid:
-                        orders[new_oid] = (car, people, "transfer")
-                winner = self._settle_many(orders, ts) if orders else None
-                rec.ev("transfer_attempt", attempt=rnd + 1, sent=len(orders), result="RESERVED" if winner else "FAILED",
-                       ms=round((time.time() - t0) * 1000))
+            # One re-booking at a time (the railway refuses a second one for these people while one is pending).
+            # The seat becomes bookable ~0.2-0.6 s after the release (measured): the first try waits 0.4 s; a failed
+            # try is decided in ~1 s and the next goes right after. Four tries, then any seat in the car or class.
+            winner, tries = None, [(car, rng, "transfer")] * 4
+            tries += [(c, "1-99", "transfer-any-seat") for c in [car] + [
+                {"number": n, **i} for n, i in self._cars_cache(h["train"], h["cls"], h["date"]).items()
+                if str(n) != str(h["car"])][:3]]
+            for n, (c, seat_range, path) in enumerate(tries, 1):
+                time.sleep(0.4 if n == 1 else 0.1)
+                ts = time.time()
+                new_oid = self._reserve(trip, hit, c, seat_range, people)
+                winner = self._settle_many({new_oid: (c, people, path)}, ts) if new_oid else None
+                rec.ev("transfer_attempt", attempt=n, car=c["number"], range=seat_range,
+                       result="RESERVED" if winner else "FAILED", ms=round((time.time() - t0) * 1000))
                 if winner:
                     break
-            if not winner:
-                # The exact seats didn't come back (live, 8 Nov: a 3-seat block in car 19 never did, while other
-                # seats in that car were free): take any seats in the same car, then other cars of the class.
-                cars = [car] + [{"number": n, **i} for n, i in self._cars_cache(h["train"], h["cls"], h["date"]).items()
-                                if str(n) != str(h["car"])][:3]
-                orders, ts = {}, time.time()
-                for c in cars:
-                    new_oid = self._reserve(trip, hit, c, "1-99", people)
-                    if new_oid:
-                        orders[new_oid] = (c, people, "transfer-any-seat")
-                winner = self._settle_many(orders, ts) if orders else None
-                rec.ev("transfer_attempt", attempt=3, sent=len(orders), fallback="any seat in the car/class",
-                       result="RESERVED" if winner else "FAILED", ms=round((time.time() - t0) * 1000))
             if not winner:
                 return False, ("The seat was released, but the railway didn't give it back. The trip now searches for "
                                "the new passenger instead.")
