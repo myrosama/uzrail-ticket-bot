@@ -175,7 +175,9 @@ on a problem. On a Mac the menu-bar icon keeps one colour. Closing the window ke
 | `uzrailbot autostart on\|off` | Start with the computer |
 | `uzrailbot where` | Where settings and logs are kept |
 
-In Telegram: `/status`, `/passengers` (reload saved passengers), `/pause`, `/resume`, `/account`.
+In Telegram: `/status` (trips, held seats, check speed, live connection, and the machine's CPU, memory, disk and
+traffic), `/activity` (recent holds, misses and errors), `/passengers` (reload saved passengers), `/pause`, `/resume`,
+`/account`.
 
 </details>
 
@@ -195,7 +197,8 @@ The bot watches only while it runs. To keep it watching with your computer off, 
 4. Quit the bot on your computer. Two copies of one Telegram bot fight over its messages and can book the same
    people twice.
 
-It starts again after a reboot and updates itself.
+It starts again after a reboot and updates itself. There is no window on a server: `/status` and `/activity` in
+Telegram show what the PC app's window would.
 
 | Where | Cost (December 2026) | |
 | --- | --- | --- |

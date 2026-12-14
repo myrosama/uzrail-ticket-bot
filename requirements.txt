@@ -4,3 +4,4 @@ cryptography>=42
 pystray>=0.19
 Pillow>=10
 pywebview>=5
+psutil>=5.9

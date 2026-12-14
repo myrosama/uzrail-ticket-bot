@@ -216,6 +216,42 @@ for down in (None, types.SimpleNamespace(connected=False)):
         pass
 assert time.time() - t0 < 1
 
+# ---- on a server the chat is the only window: /status shows the PC app's numbers, /activity the events
+bot._on_event({"kind": "check", "ts": time.time(), "ms": 40})
+bot._on_event({"kind": "check", "ts": time.time(), "ms": 90})
+bot._on_event({"kind": "check", "ts": time.time() - 120, "ms": 5000})          # older than a minute: left out
+bot._on_event({"kind": "held", "ts": time.time(), "train": "058З", "car": "10", "seats": ["21"], "took_s": 1.9})
+bot._on_event({"kind": "state", "ts": time.time(), "state": "offline"})
+bot._on_event({"kind": "state", "ts": time.time(), "state": "offline"})
+bot._on_event({"kind": "http", "ts": time.time(), "ms": 30})
+bot._on_event({"kind": "update_installed", "ts": time.time(), "version": "9.9.9"})
+health = bot.health_text({"live": False, "offline_since": 0})
+assert "2 checks in the last minute" in health and "median 90 ms" in health and "slowest 90 ms" in health, health
+assert "not connected" in health and "v9.9.9 installed" in health, health
+act = bot.activity_text()
+assert "Held train 058З, car 10, seat 21 in 1.9 s" in act and act.count("No answer from the railway site") == 1, act
+assert "http" not in act and len(bot.activity) == 3, list(bot.activity)
+assert telegram.fmt_span(59) == "0 min" and telegram.fmt_span(3720) == "1 h 2 min" and telegram.fmt_span(90000) == "1 d 1 h"
+for kind in ("detect", "missed", "paid", "rate_limited", "pay_link_fail", "ws_error", "error", "update_failed", "user_transfer"):
+    assert telegram.describe({"kind": kind, "ts": 0}), kind     # no crash on an event with missing fields
+
+# ---- machine numbers: shown when psutil is there, left out (never an error) when it isn't or fails
+fake = types.SimpleNamespace(
+    virtual_memory=lambda: types.SimpleNamespace(used=412 * 2**20, total=958 * 2**20, percent=43.0),
+    Process=lambda: types.SimpleNamespace(cpu_times=lambda: (30.0, 6.0), create_time=lambda: time.time() - 3600,
+                                          memory_info=lambda: types.SimpleNamespace(rss=48 * 2**20)),
+    disk_usage=lambda p: types.SimpleNamespace(free=22e9), boot_time=lambda: time.time() - 90300, cpu_percent=lambda: 4.0,
+    net_io_counters=lambda: types.SimpleNamespace(bytes_sent=13e6, bytes_recv=31e6))
+real_psutil, telegram.psutil = telegram.psutil, fake
+m = telegram.machine_text(types.SimpleNamespace(bytes_sent=1e6, bytes_recv=1e6), time.time() - 3600)
+assert "RAM 412 of 958 MB (43%)" in m and "disk 22.0 GB free" in m and "up 1 d 1 h" in m and "CPU 4%" in m, m
+assert "48 MB RAM" in m and "1.0% of one CPU core" in m and "↑ 12 MB ↓ 30 MB" in m and "8.6 GB out a month" in m, m
+telegram.psutil = types.SimpleNamespace(virtual_memory=lambda: 1 / 0)
+assert telegram.machine_text(None, time.time()) == ""
+telegram.psutil = None
+assert telegram.machine_text(None, time.time()) == "" and "v" in bot.health_text({"live": True})
+telegram.psutil = real_psutil
+
 # ---- live link: encrypted both ways; only fresh, known commands from someone with the key run
 from uzrailbot import remote  # noqa: E402
 assert {"paylink", "paytap"} <= remote.COMMANDS

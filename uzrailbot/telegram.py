@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import base64
 import calendar
+import collections
+import platform
 import datetime as dt
 import html
 import json
@@ -14,7 +16,12 @@ import time
 
 import requests
 
-from . import crypto, eticket
+try:
+    import psutil                  # machine numbers for /status; the bot works without them
+except ImportError:
+    psutil = None
+
+from . import __version__, crypto, eticket, paths
 from .classes import CLASSES, label
 from . import telemetry
 from .recorder import rec
@@ -122,6 +129,74 @@ def fmt_left(seconds: float) -> str:
     return f"{s // 60}:{s % 60:02d}"
 
 
+def fmt_span(seconds: float) -> str:
+    m = int(seconds) // 60
+    return f"{m // 1440} d {m // 60 % 24} h" if m >= 1440 else f"{m // 60} h {m % 60} min" if m >= 60 else f"{m} min"
+
+
+def fmt_bytes(n: float) -> str:
+    return f"{n / 1e9:.1f} GB" if n >= 1e9 else f"{n / 1e6:.0f} MB" if n >= 1e6 else f"{n / 1e3:.0f} KB"
+
+
+def machine_text(net0, t0) -> str:
+    """The computer or server the bot runs on: what the PC app's users see in Task Manager. net0/t0: the network
+    counters and time when the bot started, for the traffic since then."""
+    if psutil is None:
+        return ""
+    try:
+        now, vm, me = time.time(), psutil.virtual_memory(), psutil.Process()
+        disk = psutil.disk_usage(str(paths.app_dir()))
+        mine = sum(me.cpu_times()[:2]) / max(1.0, now - me.create_time()) * 100
+        lines = [f"💻 {H(platform.system())} · up {fmt_span(now - psutil.boot_time())} · CPU {psutil.cpu_percent():.0f}%"
+                 f" · RAM {vm.used / 2**20:.0f} of {vm.total / 2**20:.0f} MB ({vm.percent:.0f}%) · disk {fmt_bytes(disk.free)} free",
+                 f"🤖 This bot: {me.memory_info().rss / 2**20:.0f} MB RAM · {mine:.1f}% of one CPU core on average"]
+        net = psutil.net_io_counters()
+        if net0 and net:
+            up, down, span = net.bytes_sent - net0.bytes_sent, net.bytes_recv - net0.bytes_recv, now - t0
+            month = f" · about {fmt_bytes(up / span * 30 * 86400)} out a month at this rate" if span > 600 else ""
+            lines.append(f"🌐 This machine since the bot started: ↑ {fmt_bytes(up)} ↓ {fmt_bytes(down)}{month}")
+        return "\n".join(lines)
+    except Exception as e:                   # a machine number we can't read never breaks /status
+        log.info("machine numbers: %s", e)
+        return ""
+
+
+def describe(r: dict):
+    """One /activity line for an event of the session log, or None for the ones not worth a line.
+    shortcut: the Mini App and PC app word these in uzrailbot/ui/ui.js (EV); keep the meaning in step."""
+    k, g = r["kind"], r.get
+    seats = lambda: ", ".join(str(s) for s in g("seats") or []) or "?"
+    lines = {
+        "start": lambda: f"▶️ Bot started (v{H(str(g('version')))})",
+        "stop": lambda: "⏹ Bot stopped",
+        "detect": lambda: "🔎 Seats appeared: " + ", ".join(
+            f"{H(str(h.get('train')))} {short_label(h.get('cls'))} ×{h.get('free')}" for h in g("hits") or []),
+        "held": lambda: f"✅ Held train {H(str(g('train')))}, car {H(str(g('car')))}, seat {H(seats())} in {g('took_s')} s",
+        "missed": lambda: f"❌ Missed train {H(str(g('train')))}: someone else was faster",
+        "paid": lambda: "💳 Paid, ticket sent" if g("pdf") else "💳 Paid (ticket PDF not downloaded yet)",
+        "hold_end": lambda: None if g("why") in ("paid", "transferred") else f"⌛ Hold ended: {H(str(g('why')))}",
+        "rate_limited": lambda: f"🐢 The railway asked to slow down: {g('pause_s')} s pause",
+        "pay_link_fail": lambda: f"⚠️ No payment link yet: {H(str(g('error')))}",
+        "pay_link_dead": lambda: "⚠️ The bank closed a payment page",
+        "ws_error": lambda: f"⚠️ Live order events: {H(str(g('error'))[:120])}",
+        "error": lambda: f"🐞 Error in {H(str(g('where')))}: {H(str(g('exc') or g('msg'))[:120])}",
+        "update_found": lambda: f"⬆️ Update v{H(str(g('latest')))} found",
+        "update_installed": lambda: f"⬆️ Update v{H(str(g('version')))} installed, restarting when no seat is held",
+        "update_failed": lambda: f"⚠️ Update failed: {H(str(g('error'))[:120])}",
+        "user_pause": lambda: "⏸ Paused",
+        "user_resume": lambda: "▶️ Resumed",
+        "trip_saved": lambda: "🗂 Trip saved",
+        "trip_deleted": lambda: "🗑 Trip deleted",
+        "user_transfer": lambda: "🔄 Seat transferred" if g("ok") else "🔄 Transfer failed",
+        "state": lambda: {"offline": "🔴 No answer from the railway site", "maintenance": "🟠 Railway site in maintenance",
+                          "watching": "🟢 Watching"}.get(g("state")),
+    }.get(k)
+    return lines() if lines else None
+
+
+ACTIVITY_MAX = 15
+
+
 class Bot:
     """Also the engine's notifier."""
 
@@ -136,10 +211,22 @@ class Bot:
         self.stop_ev = threading.Event()
         self.healthy = True
         self.last_error = ""
+        self.started = time.time()
+        self.checks = collections.deque(maxlen=600)        # (ts, ms) of recent railway checks, for /status
+        self.activity = collections.deque(maxlen=60)       # recent events worth a line, for /activity
+        self.last_update = None
+        self.net0 = None
 
     # ---------------------------------------------------------------- lifecycle
     def start(self, engine):
         self.engine = engine
+        rec.listeners.append(self._on_event)
+        if psutil is not None:
+            try:
+                self.net0 = psutil.net_io_counters()
+                psutil.cpu_percent()                     # starts the CPU measure: /status shows the use since then
+            except Exception:
+                pass
         threading.Thread(target=self._sender, name="tg-send", daemon=True).start()
         threading.Thread(target=self._poller, name="tg-poll", daemon=True).start()
         try:
@@ -151,6 +238,45 @@ class Bot:
 
     def stop(self):
         self.stop_ev.set()
+
+    def _on_event(self, row):
+        """Watches the session log, so Telegram can show what the PC app's window shows (no screen on a server)."""
+        k = row["kind"]
+        if k == "check":
+            self.checks.append((row["ts"], row.get("ms") or 0))
+        elif describe(row):
+            if k == "state" and self.activity and self.activity[-1].get("state") == row.get("state"):
+                return                                   # the same state again adds nothing
+            self.activity.append(row)
+        if k.startswith("update_"):
+            self.last_update = row
+
+    def health_text(self, s) -> str:
+        """The PC app's top line: speed of the railway checks, the live connection, version and updates."""
+        now = time.time()
+        ms = sorted(m for t, m in self.checks if now - t < 60)
+        speed = (f"{len(ms)} checks in the last minute · median {ms[len(ms) // 2]} ms · slowest {ms[-1]} ms"
+                 if ms else "no checks in the last minute")
+        lines = [f"🖥 v{__version__} · running {fmt_span(now - self.started)}",
+                 "📡 " + speed,
+                 "🔌 Live order events: " + ("connected" if s.get("live") else "<b>not connected</b> (Pay links need them)")]
+        if s.get("offline_since"):
+            lines.append(f"🔴 No answer from the railway site for {fmt_span(now - s['offline_since'])}")
+        email, _ = self.store.railway_login()
+        if email:
+            lines.append(f"👤 {H(email)}")
+        u = self.last_update
+        if u and u["kind"] != "update_restart":
+            lines.append("⬆️ " + describe(u).split(" ", 1)[1])
+        machine = machine_text(self.net0, self.started)
+        return "\n".join(lines + ([machine] if machine else []))
+
+    def activity_text(self) -> str:
+        rows = list(self.activity)[-ACTIVITY_MAX:]
+        if not rows:
+            return "Nothing has happened yet since the bot started. Checks run quietly; holds, misses and errors show up here."
+        return "🧾 <b>Recent events</b> (Tashkent time)\n\n" + "\n".join(
+            f"<code>{time.strftime('%H:%M', time.gmtime(r['ts'] + 5 * 3600))}</code> {describe(r)}" for r in rows)
 
     # ---------------------------------------------------------------- sending (queued, retried)
     def send(self, text, markup=None, on_sent=None, document=None, filename="ticket.pdf"):
@@ -231,6 +357,7 @@ class Bot:
                 {"command": "new", "description": "Watch a new trip"},
                 {"command": "trips", "description": "My trips"},
                 {"command": "status", "description": "What the bot is doing"},
+                {"command": "activity", "description": "Recent events: holds, misses, errors"},
                 {"command": "account", "description": "Railway site login"},
                 {"command": "passengers", "description": "Reload my saved passengers"},
                 {"command": "pause", "description": "Pause everything"},
@@ -471,6 +598,8 @@ class Bot:
             return self.show_trips()
         if low in ("/status", "📊 status"):
             return self.show_status()
+        if low in ("/activity", "/log"):
+            return self.send(self.activity_text(), self.main_kb())
         if low in ("/pause", "⏸ pause"):
             self.store.cfg["paused"] = True
             self.store.save()
@@ -814,6 +943,7 @@ class Bot:
         lines = [head + (f" · last check {age:.1f} s ago" if age is not None and age < 120 else "")]
         if s["state"] != "watching" and s["detail"]:
             lines.append(H(s["detail"]))
+        lines.append(self.health_text(s))
         names = {p["id"]: p["name"] for p in self.engine.passenger_list()}
         today = dt.datetime.now(dt.timezone(dt.timedelta(hours=5))).date().isoformat()
         holds = list(s["holds"])
@@ -884,6 +1014,7 @@ class Bot:
         if st.get("detections") or st.get("holds"):
             fast = f" · fastest hold {st['fastest']} s" if st.get("fastest") else ""
             lines.append(f"\n📈 Since the bot started: seats showed up {st['detections']} times · held {st['holds']} · missed {st['missed']}{fast}")
+        lines.append("\nRecent events: /activity")
         out, size = [], 0                               # Telegram allows 4096 characters; cut at a line
         for line in lines:
             if size + len(line) > 3900:
