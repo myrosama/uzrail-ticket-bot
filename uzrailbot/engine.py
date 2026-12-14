@@ -1080,7 +1080,7 @@ class Engine:
         for h in self.store.state["holds"].values():
             holds.append({k: h.get(k) for k in ("order", "trip", "passengers", "train", "car", "seats", "seat_types",
                                                 "names", "total", "from", "to", "date", "dep", "arr", "cls", "pay_url")}
-                         | {"left": max(0, int(h["expires_at"] - time.time()))})
+                         | {"left": max(0, int(eticket.pay_by(h) - time.time()))})       # time left to PAY: the bank page closes first
         active = {(t["from"]["code"], t["to"]["code"], d) for t in self.store.trips() if t["active"] for d in t["dates"]}
         board = [{"from": k[0], "to": k[1], "date": k[2], **v} for k, v in list(self.board.items()) if k in active]
         return dict(self.status, holds=holds, trips=self.store.trips(), board=board, stats=dict(self.stats),

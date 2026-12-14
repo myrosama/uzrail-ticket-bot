@@ -102,7 +102,7 @@ classes those trains have.
 
 1. **🎫 Tickets appeared**: train, class, free seats and price.
 2. **✅ Seats reserved** replaces it: car, seat and berth for each passenger, a **💳 Pay** button and a countdown
-   (the railway holds seats for about 12 minutes). If someone was faster, you get **❌ Not this time** and the bot
+   (the bank's payment page stays open 10 minutes). If someone was faster, you get **❌ Not this time** and the bot
    keeps watching.
 3. After you pay, the bot sends the **ticket PDF**.
 
@@ -179,6 +179,32 @@ In Telegram: `/status`, `/passengers` (reload saved passengers), `/pause`, `/res
 
 </details>
 
+## Run it on a server
+
+The bot watches only while it runs. To keep it watching with your computer off, run it on a small Linux server.
+
+1. Rent a server with Ubuntu or Debian and at least 512 MB of memory. The bot itself needs about 35 MB.
+2. Connect to it over SSH and paste:
+
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/myrosama/uzrail-ticket-bot/main/install.sh | bash -s -- --headless
+   ```
+
+3. Paste your Telegram bot token when asked, then press **Start** in your bot. Everything else works in Telegram
+   and the Mini App, as before.
+4. Quit the bot on your computer. Two copies of one Telegram bot fight over its messages and can book the same
+   people twice.
+
+It starts again after a reboot and updates itself.
+
+| Where | Cost (December 2026) | |
+| --- | --- | --- |
+| A VPS in Tashkent ([uzsci.net](https://uzsci.net/en/vps/), [MyCloud](https://mycloud.uz/en/vps-servers), [Airnet](https://airnet.uz/en/vds)) | about 54,000–200,000 so'm a month | Fastest: as close to the railway site as your home computer |
+| [Google Cloud](https://docs.cloud.google.com/free/docs/free-cloud-features) e2-micro | free, one server in a US region | Slower, because the US is far from Tashkent, so it can lose close races for a seat. 1 GB of traffic a month is free; the bot may use a little more, which costs cents |
+| Oracle Cloud Always Free | free | Not a good fit: Oracle takes back servers that stay almost idle for 7 days, and this bot uses very little |
+
+The railway site answers from servers abroad (tested from 25 countries).
+
 ## FAQ
 
 <details>
@@ -188,17 +214,17 @@ No. It reserves the seat and sends you a Pay button. You enter your card on Hamk
 </details>
 
 <details>
-<summary><b>What if I don't pay within 12 minutes?</b></summary>
+<summary><b>What if I don't pay in time?</b></summary>
 
-The railway releases the seat. Those passengers go straight back on the search list, so the bot catches the
+The bank's payment page closes 10 minutes after it opens, and the railway releases the seat 2 minutes later. Those passengers go straight back on the search list, so the bot catches the
 seat again if it reappears, or another one.
 </details>
 
 <details>
 <summary><b>Does my computer have to stay on?</b></summary>
 
-Yes. The bot can only watch while it runs. It keeps the computer awake while trips are active. For
-24/7 watching you can also run it on a small Linux server (`--headless`).
+Yes, unless you run it on a server (see [Run it on a server](#run-it-on-a-server)). The bot can only watch while it
+runs. It keeps the computer awake while trips are active.
 </details>
 
 <details>

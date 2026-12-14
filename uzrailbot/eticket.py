@@ -14,6 +14,7 @@ import re
 import threading
 import time
 
+import certifi
 import requests
 import websocket
 from requests.adapters import HTTPAdapter
@@ -509,6 +510,7 @@ class Live:
         self.connected = False
         self._stop = False
         self._ws = None
+        self._errors = set()           # websocket errors already in the log (each one once per run)
         self._thread = threading.Thread(target=self._run, name="eticket-live", daemon=True)
 
     def start(self):
@@ -539,16 +541,26 @@ class Live:
 
                 self._ws = websocket.WebSocketApp(
                     WS_URL, header=[f"Origin: {BASE}", f"User-Agent: {UA}"], cookie=cookie,
-                    on_open=on_open, on_message=self._on_message,
-                    on_error=lambda ws, e: log.debug("live events error: %s", e))
-                self._ws.run_forever(ping_interval=25, ping_timeout=10)
+                    on_open=on_open, on_message=self._on_message, on_error=lambda ws, e: self._note(e))
+                # certifi's list, like requests uses: Python from python.org on a Mac has no certificates of its own,
+                # and there the websocket never connected (user, 13 Dec: 7 holds, not one Pay link)
+                self._ws.run_forever(ping_interval=25, ping_timeout=10, sslopt={"ca_certs": certifi.where()})
             except Exception as e:
                 log.warning("live events: %s", e)
+                self._note(e)
             self.connected = False
             if self._stop:
                 break
             time.sleep(backoff)
             backoff = min(30.0, backoff * 2)
+
+    def _note(self, e):
+        """Put a websocket error in the uploaded log, once: without the websocket there are no Pay links."""
+        text = f"{type(e).__name__}: {e}"[:200]
+        log.debug("live events error: %s", text)
+        if text not in self._errors and not self._stop:
+            self._errors.add(text)
+            rec.ev("ws_error", error=text)
 
     def _on_message(self, _ws, message):
         try:
@@ -593,7 +605,10 @@ class Live:
 
 def make_pay_link(client: Client, live: Live, order_id: str, success_url: str, failed_url: str,
                   timeout: float = 15):
-    """Select Hamkorbank and get its hosted payment page. Returns (paymentSystemId, payUrl)."""
+    """Select Hamkorbank and get its hosted payment page. Returns (paymentSystemId, payUrl).
+    The link arrives only over the websocket, so without it there is nothing to wait for."""
+    if live is None or not live.connected:
+        raise EticketError("no live connection to the railway site, so no payment link")
     t0 = time.time() - 1
     client.select_payment(order_id, "HamkorbankWebView")
     ev = live.wait_for(lambda d: d.get("state") in ("SELECT_PAYMENT_SUCCEEDED", "SELECT_PAYMENT_FAILED")
@@ -611,6 +626,15 @@ def make_pay_link(client: Client, live: Live, order_id: str, success_url: str, f
 
 
 BANK_INVOICE = "https://acq.hamkorbank.uz/api/v1/ecomm/payments/invoice/"
+BANK_PAGE_S = 600       # the bank's page closes 10 min after it is made (8 links, Dec logs: 603-608 s); a hold lasts 12
+
+
+def pay_by(h: dict) -> float:
+    """Until when a held seat can be paid: the bank page closes before the hold ends, and the railway then refuses
+    to make a new one for that order (Dec logs: PREPARE_PAYMENT_FAILED every time)."""
+    if h.get("pay_url") and h.get("link_at"):
+        return min(h["expires_at"], h["link_at"] + BANK_PAGE_S)
+    return h["expires_at"]
 
 
 def pay_link_dead(url: str, timeout: float = 4) -> bool:

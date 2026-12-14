@@ -310,7 +310,7 @@
     });
     document.querySelectorAll("[data-bar]").forEach((el) => {
       const left = Math.max(0, secsLeft(el.dataset.bar));
-      el.firstElementChild.style.width = `${Math.min(100, left / 720 * 100).toFixed(2)}%`;
+      el.firstElementChild.style.width = `${Math.min(100, left / (+el.dataset.full || 720) * 100).toFixed(2)}%`;
       el.classList.toggle("low", left < 180);
     });
     document.querySelectorAll("[data-at]").forEach((el) => { el.textContent = `checked ${ago(Math.max(0, S.now + elapsed() - +el.dataset.at))}`; });
@@ -338,9 +338,9 @@
     const pos = trip && (h.p || []).length === 1 ? trip.passengers.indexOf(h.p[0]) + 1 : 0;
     const dur = h.dep && h.arr ? duration(h.dep, h.arr) : "";
     return `<article class="block hold" data-o="${esc(h.o || "")}">
-      <div class="bar" data-bar="${+h.exp}"><div></div></div>
+      <div class="bar" data-bar="${payBy(h)}" data-full="${barFull(h)}"><div></div></div>
       <div class="hold-in">
-        <div class="hold-row"><div><div class="left-label">${ms("timer", "fill")}Left to pay</div><div class="cd big" role="timer" data-exp="${+h.exp}"></div></div>
+        <div class="hold-row"><div><div class="left-label">${ms("timer", "fill")}Left to pay</div><div class="cd big" role="timer" data-exp="${payBy(h)}"></div></div>
           <div class="price"><b>${fmtSum(h.sum)}</b><span>so'm</span></div></div>
         <div class="journey"><div class="journey-date">${h.d ? dayLong(h.d) : ""}</div>
           <div class="journey-times"><div><b>${hhmm(h.dep)}</b><span>${esc(title(h.f))}</span></div>
@@ -358,16 +358,20 @@
   }
   // The bank's pay page can stop working before the hold ends: a new link beats cancelling a good hold.
   const relink = (h) => (S.v >= 4 && h.o && h.pay ? `<button class="relink" data-relink>Pay page not opening? Get a new link</button>` : "");
+  // The bank's page closes 10 minutes after it opens, before the 12-minute hold ends: count down to that.
+  // Older bots send no "pb": their holds count down to the end of the hold as before.
+  const payBy = (h) => Math.min(+h.exp, +(h.pb || h.exp));
+  const barFull = (h) => (h.pb && h.pb < h.exp ? 600 : 720);
   const BERTH = (x) => { const b = { "В": "upper", "Н": "lower" }[x]; return b ? `<em>${b}</em>` : ""; };
   function holdSmall(h) {
     return `<article class="block tight hold" data-o="${esc(h.o || "")}">
       <div class="hold-small"><div class="route-line">${route(h.f, h.to)}${h.d ? ` · ${dayLong(h.d)}` : ""}${h.dep ? ` · <span class="num">${hhmm(h.dep)} → ${hhmm(h.arr)}</span>` : ""}</div>
-        <div class="line"><div class="tleft"><div class="cd mid" role="timer" data-exp="${+h.exp}"></div><small>left to pay</small></div>
+        <div class="line"><div class="tleft"><div class="cd mid" role="timer" data-exp="${payBy(h)}"></div><small>left to pay</small></div>
           <div class="pinfo"><b>${esc((h.n || []).join(", "))}</b><div>${esc(h.t)} · Car ${esc(h.c)} · Seat ${seatsLine(h)}${h.cls ? `<br>${esc(shortClass(h.cls))}` : ""}</div></div></div>
         <div class="btn-row">${h.pay ? `<button class="btn primary" data-pay="${esc(h.pay)}">Pay ${fmtSum(h.sum)} so'm</button>`
           : S.v >= 4 && h.o ? `<button class="btn primary" data-relink>Get a payment link</button>` : `<button class="btn primary" disabled>Link on its way</button>`}
           ${S.v >= 3 && h.o ? `<button class="btn" data-xfer>Transfer</button><button class="btn" data-cancel>Cancel</button>` : ""}</div>${relink(h)}</div>
-      <div class="bar thin" data-bar="${+h.exp}"><div></div></div></article>`;
+      <div class="bar thin" data-bar="${payBy(h)}" data-full="${barFull(h)}"><div></div></div></article>`;
   }
   function cellHtml(c, v, t) {
     const wanted = !t.classes.length || t.classes.includes(c), over = t.maxPrice && v.price > t.maxPrice;
@@ -400,7 +404,7 @@
     const holds = activeHolds(), active = S.trips.filter((t) => !isCompleted(t));
     if (!active.length && !holds.length) {
       app.innerHTML = statusHtml() + `<div class="empty"><span class="empty-icon">${ms("radar")}</span><h2>Nothing to watch yet</h2>
-        <p>Add a trip with your route and dates. The bot checks the railway site and holds a seat as soon as one appears, then you have about 12 minutes to pay.</p></div>`;
+        <p>Add a trip with your route and dates. The bot checks the railway site and holds a seat as soon as one appears, then you have about 10 minutes to pay.</p></div>`;
       setPrimary("New trip", () => render("trip", null));
       bindPause();
       return;
@@ -466,7 +470,7 @@
     box.hidden = false;
     box.innerHTML = `<div class="sheet xfer" role="dialog" aria-modal="true" aria-label="Transfer a seat"><div class="handle"></div>
       <div class="sheet-top"><div><h3>Transfer a seat</h3><p>The seat is released and booked again for the new passenger straight away.</p></div>
-        <span class="time-pill">${ms("timer", "fill")}<span data-exp="${+h.exp}"></span></span></div>
+        <span class="time-pill">${ms("timer", "fill")}<span data-exp="${payBy(h)}"></span></span></div>
       <div class="sheet-label">Seat of</div>
       <div class="pick-group">${(h.p || []).map((p, i) => `<button class="pick" data-from="${esc(p)}"><span class="radio ${p === sheet.from ? "on" : ""}"></span><span class="inf"><b>${esc((h.n || [])[i] || "Passenger")}</b><small>Car ${esc(h.c)} · Seat ${seatText(h, i)}</small></span></button>`).join("")}</div>
       <div class="down">${ms("arrow_downward")}</div>
@@ -494,7 +498,7 @@
     const paid = (t.done || []).includes(p);
     const k = paid ? "paid" : hold ? "held" : "";
     const st = paid ? `<span class="st">Paid</span>${ms("check", "bold")}`
-      : hold ? `<span class="st" data-pre="Held · pay in " data-exp="${+hold.exp}"></span>${ms("check", "bold")}`
+      : hold ? `<span class="st" data-pre="Held · pay in " data-exp="${payBy(hold)}"></span>${ms("check", "bold")}`
       : `<span class="st">Searching</span>${ms("progress_activity")}`;
     return `<div class="person ${k}"><span class="n">${i + 1}</span><span class="name">${esc(paxName(p))}</span>${st}</div>`;
   }
@@ -767,7 +771,7 @@
         <p>Trains above this price are skipped. Leave it empty for no limit.</p></div>
       <div class="sec"><i>6</i><b>When a seat appears</b></div>
       <div class="card2" id="mode">
-        <button class="opt" data-v="buy"><span class="radio"></span><span><b>Auto-buy</b><small>The bot holds the seat right away. You get about 12 minutes to pay.</small></span></button>
+        <button class="opt" data-v="buy"><span class="radio"></span><span><b>Auto-buy</b><small>The bot holds the seat right away. You get about 10 minutes to pay.</small></span></button>
         <button class="opt" data-v="notify"><span class="radio"></span><span><b>Notify only</b><small>You get a message and book it yourself.</small></span></button>
       </div>
       <div id="paxSection">

@@ -149,7 +149,19 @@ from uzrailbot import eticket  # noqa: E402
 kb = bot._hold_kb(hold)["inline_keyboard"]
 assert kb[0][0]["url"] == hold["pay_url"] and kb[-1][0]["callback_data"] == "paylink:" + hold["order"], kb
 assert bot._hold_kb(dict(hold, pay_url=""))["inline_keyboard"][0][0]["callback_data"] == "paylink:" + hold["order"]
-assert "bank closed its payment page" in bot._pay_text(dict(hold, pay_url="", link_dead=True)) and "bank closed" not in bot._pay_text(hold)
+assert "payment page closed" in bot._pay_text(dict(hold, pay_url="", link_dead=True)) and "page closed" not in bot._pay_text(hold)
+
+# ---- the deadline shown is the bank page's (10 min after it opens), not the hold's 12 minutes
+now = time.time()
+fresh = dict(hold, link_at=now, expires_at=now + 720)
+assert eticket.pay_by(fresh) == now + 600 and eticket.pay_by(dict(fresh, pay_url="")) == now + 720
+assert eticket.pay_by(dict(hold, expires_at=now + 300, link_at=now)) == now + 300, "never later than the hold itself"
+assert any(f"<b>{m}</b> left to pay" in bot._pay_text(fresh) for m in ("10:00", "9:59")), bot._pay_text(fresh)
+assert "My orders" in bot._pay_text(dict(fresh, pay_url="")), "no link: say where else to pay"
+store.state["holds"][hold["order"]] = fresh
+mini = json.loads(base64.urlsafe_b64decode((f := bot.miniapp_url().split("#s=")[1]) + "=" * (-len(f) % 4)))
+assert mini["holds"][0]["pb"] == int(now + 600) and mini["holds"][0]["exp"] == int(now + 720), mini["holds"][0]
+store.state["holds"].clear()
 calls.clear()
 store.state["holds"][hold["order"]] = dict(hold, pay_url="")
 bot.engine.new_pay_link = lambda oid: store.state["holds"][oid].update(pay_url="https://pay.example/new") or store.state["holds"][oid]
@@ -191,8 +203,18 @@ eticket.requests.get = real_get
 events = [{"state": "SELECT_PAYMENT_SUCCEEDED", "data": {"orderId": "UO9", "paymentSystemId": "P"}},
           {"state": "PREPARE_PAYMENT_SUCCEEDED", "data": {"orderId": "UO9", "payUrl": "https://acq-invoice.hamkorbank.uz?key=k&inv_type=4"}}]
 fake_client = types.SimpleNamespace(select_payment=lambda oid, kind: None, hamkor_prepare=lambda psid, ok, bad: None)
-fake_live = types.SimpleNamespace(wait_for=lambda pred, timeout, since=0: next((e for e in events if pred(e)), None))
+fake_live = types.SimpleNamespace(connected=True, wait_for=lambda pred, timeout, since=0: next((e for e in events if pred(e)), None))
 assert eticket.make_pay_link(fake_client, fake_live, "UO9", "ok", "bad") == ("P", "https://acq-invoice.hamkorbank.uz/?key=k&inv_type=4")
+
+# ---- no websocket: say so at once instead of waiting 15 s for an event that can't come (Mac, 13 Dec)
+t0 = time.time()
+for down in (None, types.SimpleNamespace(connected=False)):
+    try:
+        eticket.make_pay_link(fake_client, down, "UO9", "ok", "bad")
+        raise AssertionError("must refuse without the websocket")
+    except eticket.EticketError:
+        pass
+assert time.time() - t0 < 1
 
 # ---- live link: encrypted both ways; only fresh, known commands from someone with the key run
 from uzrailbot import remote  # noqa: E402
@@ -229,6 +251,22 @@ assert telemetry.report(store, "the seat was free") is True and posted == [rec.f
 assert not (rec.folder / ".sent").exists(), "a report must not stop the full log at close"
 assert "user_report" in (paths.app_dir() / "logs" / "sessions" / rec.folder.name / "events.jsonl").read_text(encoding="utf-8")
 store.cfg["share_logs"] = True
+
+# ---- errors and websocket trouble reach the uploaded log (each websocket error once)
+import logging  # noqa: E402
+from uzrailbot import __main__ as cli  # noqa: E402
+logging.getLogger().addHandler(cli._ToRecorder(logging.ERROR))
+try:
+    raise ValueError("boom")
+except ValueError:
+    logging.getLogger("uzrailbot.test").exception("hold loop")
+wsl = eticket.Live(types.SimpleNamespace())
+wsl._note(OSError("CERTIFICATE_VERIFY_FAILED"))
+wsl._note(OSError("CERTIFICATE_VERIFY_FAILED"))
+logged = [json.loads(x) for x in (rec.folder / "events.jsonl").read_text(encoding="utf-8").splitlines()]
+err = [x for x in logged if x["kind"] == "error"]
+assert err and err[-1]["msg"] == "hold loop" and err[-1]["exc"] == "ValueError: boom", err
+assert sum(x["kind"] == "ws_error" for x in logged) == 1, "the same websocket error is logged once"
 
 # ---- sleep blocking: ties itself to our process on Linux and macOS; off stops it
 started = []

@@ -296,7 +296,7 @@ class Bot:
         }
         state["holds"] = [{"o": h["order"], "cls": h.get("cls"), "dep": h.get("dep"), "arr": h.get("arr"), "st": h.get("seat_types") or [],
                            "trip": h["trip"], "p": h["passengers"], "t": h["train"], "c": h["car"], "s": h.get("seats") or [], "f": h["from"], "to": h["to"],
-                           "d": h.get("date"), "sum": h["total"], "exp": int(h["expires_at"]), "pay": h.get("pay_url") or "",
+                           "d": h.get("date"), "sum": h["total"], "exp": int(h["expires_at"]), "pb": int(eticket.pay_by(h)), "pay": h.get("pay_url") or "",
                            "n": h.get("names") or []} for h in list(self.store.state.get("holds", {}).values())]
         return state
 
@@ -497,7 +497,7 @@ class Bot:
                else "⚠️ Railway account not connected yet: 🚆 Trips & settings → Account")
         return ("🚆 <b>UzRail Ticket Bot</b>\n\n"
                 "I watch eticket.uzrailpass.uz every second. In <b>auto-buy</b> mode I hold the seats the moment "
-                "they appear and send you a <b>Pay</b> button (Hamkorbank page, 12 minutes to pay). "
+                "they appear and send you a <b>Pay</b> button (Hamkorbank page, 10 minutes to pay). "
                 "In <b>notify</b> mode I just tell you.\n\n"
                 f"{acc}\n\nTap <b>🚆 Trips & settings</b> to connect your account and add trips. "
                 "<b>📊 Status</b> shows what the railway has right now.")
@@ -1039,12 +1039,19 @@ class Bot:
                 + f"\n<i>held {h.get('took', '?')} s after the seats appeared · order {H(h['order'])}</i>")
 
     def _pay_text(self, h):
-        left = h["expires_at"] - time.time()
-        until = time.strftime("%H:%M", time.localtime(h["expires_at"]))
-        return (self._hold_text(h) + f"\n\n⏳ <b>{fmt_left(left)}</b> left to pay (until {until}). Not paid in time: "
-                "the seats go back on sale and I start searching again."
-                + ("\n\n⚠️ The bank closed its payment page. Tap <b>Get a payment link</b> for a new one."
-                   if h.get("link_dead") else ""))
+        due = eticket.pay_by(h)
+        left, until = due - time.time(), time.strftime("%H:%M", time.localtime(due))
+        back = time.strftime("%H:%M", time.localtime(h["expires_at"]))
+        if h.get("link_dead"):
+            tail = (f"\n\n⚠️ The bank's payment page closed (it stays open 10 minutes). The railway usually won't open a "
+                    f"new one for this order. The seats go back on sale at {back} and I'll try to catch them again.")
+        elif not h.get("pay_url"):
+            tail = (f"\n\n⏳ Held until {back}. No payment link yet: tap <b>Get a payment link</b>, or pay on "
+                    "eticket.uzrailpass.uz under My orders.")
+        else:
+            tail = (f"\n\n⏳ <b>{fmt_left(left)}</b> left to pay (until {until}): the bank's page closes then. Not paid in "
+                    "time: the seats go back on sale and I start searching again.")
+        return self._hold_text(h) + tail
 
     def reserved(self, h):
         # One card with everything; the "tickets appeared" note goes away. A silent line follows because only a
