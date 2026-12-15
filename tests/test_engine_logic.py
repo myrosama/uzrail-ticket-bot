@@ -421,3 +421,48 @@ ok, _ = ex.transfer_hold("UOX", "A", "B")
 assert not ok and ex.client.refused == 0 and len(ex.client.sent) >= 4, (ex.client.sent, ex.client.refused)
 ex.stop()
 print("transfer one at a time: all checks passed")
+
+
+# ---- changing the railway account while the poller logs in: the live order events are never built on no client
+class SlowClient:
+    def __init__(self, email, password):
+        self.email = email
+
+    def ensure_login(self):
+        time.sleep(0.3)                       # the poller is mid-login when the new account arrives
+
+    def friends(self):
+        return []
+
+
+class SeenLive:
+    made, connected = [], True
+
+    def __init__(self, client, on_event=None):
+        SeenLive.made.append(client)
+
+    def start(self):
+        pass
+
+    def stop(self):
+        pass
+
+
+real_client, real_live = eticket.Client, eticket.Live
+eticket.Client, eticket.Live = SlowClient, SeenLive
+try:
+    store.set_railway_login("old@example.com", "x")
+    ea = Engine(store, Notes())
+    ea._recover = lambda: None
+    poll = threading.Thread(target=ea._ensure_client)
+    poll.start()
+    time.sleep(0.1)
+    store.set_railway_login("new@example.com", "y")
+    ea.account_changed()
+    poll.join()
+    assert None not in SeenLive.made, "live order events were built on no client"
+    assert ea.client is None and ea.live is None, "the new account starts from a clean client"
+    ea.stop()
+finally:
+    eticket.Client, eticket.Live = real_client, real_live
+print("account change race: all checks passed")

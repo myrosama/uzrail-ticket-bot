@@ -109,8 +109,16 @@ class Remote:
             log.info("live link: ignored a command that could not be decrypted")
             return False
         nonce = cmd.pop("n", None)
-        if not isinstance(cmd, dict) or cmd.get("a") not in COMMANDS or not nonce or nonce in self.seen \
-                or abs(time.time() - float(cmd.pop("ts", 0))) > MAX_AGE:
+        if not isinstance(cmd, dict) or cmd.get("a") not in COMMANDS or not nonce or nonce in self.seen:
+            log.info("live link: ignored a command (%s)", cmd.get("a") if isinstance(cmd, dict) else "?")
+            return False
+        off = time.time() - float(cmd.pop("ts", 0))
+        if abs(off) > MAX_AGE:
+            # Said out loud: dropped silently, a phone with a wrong clock lost every change (user, 15 Dec)
+            rec.ev("live_cmd_late", action=cmd.get("a"), off_s=round(off))
+            self.bot.send(f"⚠️ A change from the Mini App wasn't applied: it arrived {abs(off) / 60:.0f} min "
+                          f"{'late' if off > 0 else 'early'}. If you just made it, set your phone's clock to automatic "
+                          "and try again.")
             return False
         self.seen.append(nonce)
         try:

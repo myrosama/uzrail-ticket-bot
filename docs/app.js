@@ -86,10 +86,11 @@
 
   /* Over the live link when connected (the page stays open; returns true), otherwise through the chat. */
   async function send(payload, liveOnly) {
-    if (liveOn && payload.a !== "account") {
+    // not into the live link once the computer stopped answering: it would sit there unread (the chat still works)
+    if (liveOn && !pcLost() && payload.a !== "account") {
       try {
         const n = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("");
-        const r = await fetch(liveUrl, { method: "POST", body: await seal({ ...payload, ts: Date.now() / 1000, n }) });
+        const r = await fetch(liveUrl, { method: "POST", body: await seal({ ...payload, ts: Date.now() / 1000 + clockOffset, n }) });
         if (r.ok) return true;
       } catch (e) { /* the chat below still works */ }
     }
@@ -241,6 +242,7 @@
   // ------------------------------------------------------------------ live link to the PC (uzrailbot/remote.py)
   const liveUrl = S.live ? S.live.u + S.live.i : "";
   let liveOn = false, liveAge = 0, gotAt = 0, liveKey = null, shownSig = "", currentView = "";
+  let clockOffset = 0;      // the computer's clock minus this phone's: changes are stamped in the computer's time
   let tab = "now", tripsTab = "active", feedFilter = "all", sheet = null, shownHolds = 0;
   const bytes = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
   async function keyOf() {
@@ -267,6 +269,7 @@
       const j = await r.json();
       Object.assign(S, await unseal(j.data));
       liveAge = j.age; gotAt = Date.now(); liveOn = true;
+      if (S.now) clockOffset = S.now + j.age / 1000 - Date.now() / 1000;
       S.pax = S.pax || []; S.trips = S.trips || [];
       refreshShown();
     } catch (e) { liveOn = false; refreshShown(); }

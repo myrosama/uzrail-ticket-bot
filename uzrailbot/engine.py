@@ -170,7 +170,9 @@ class Engine:
         return False
 
     def account_changed(self):
-        with self.lock:
+        # client_lock: a login running in the poller must finish before the client goes, or it builds the live
+        # order events on no client (server, 15 Dec: no Pay links until a restart)
+        with self.client_lock, self.lock:
             if self.live:
                 self.live.stop()
             self.client, self.live, self.friends, self.friends_at = None, None, {}, 0.0
@@ -206,8 +208,11 @@ class Engine:
         return True
 
     def refresh_friends(self):
+        client = self.client                 # the account can change meanwhile (account_changed)
+        if client is None:
+            return self.friends
         try:
-            self.friends = {str(f["friendId"]): f for f in self.client.friends()}
+            self.friends = {str(f["friendId"]): f for f in client.friends()}
             self.friends_at = time.time()
         except EticketError as e:
             log.warning("saved passengers: %s", e)

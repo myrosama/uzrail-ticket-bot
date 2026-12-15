@@ -195,6 +195,9 @@ def describe(r: dict):
 
 
 ACTIVITY_MAX = 15
+# Two computers can run one Telegram bot; a Mini App opened from the other one's message sends its trip ids here
+NOT_HERE = ("⚠️ That trip isn't on the bot that's running now, so nothing changed. It may be on your other computer. "
+            "Open 🚆 Trips &amp; settings from my newest message and try again.")
 
 
 class Bot:
@@ -463,16 +466,22 @@ class Bot:
             self.send("✅ <b>Saved. Watching now.</b>\n\n" + self._summary(t), self.main_kb())
             return
         if act == "toggle":
-            self.store.set_trip_active(str(d.get("id")), bool(d.get("active")))
+            if not self.store.set_trip_active(str(d.get("id")), bool(d.get("active"))):
+                return self.send(NOT_HERE, self.main_kb())
             return self.send("▶️ Trip resumed." if d.get("active") else "⏸ Trip paused.", self.main_kb())
         if act == "batch":
             ops = [o for o in (d.get("ops") or []) if isinstance(o, dict)][:50]
+            done = 0
             for op in ops:
                 if op.get("a") == "del":
-                    self.store.delete_trip(str(op.get("id")))
+                    done += self.store.delete_trip(str(op.get("id")))
                 elif op.get("a") == "toggle":
-                    self.store.set_trip_active(str(op.get("id")), bool(op.get("active")))
-            return self.send(f"✅ Saved {len(ops)} change{'' if len(ops) == 1 else 's'} to your trips.", self.main_kb())
+                    done += self.store.set_trip_active(str(op.get("id")), bool(op.get("active")))
+            if not done and ops:
+                return self.send(NOT_HERE, self.main_kb())
+            return self.send(f"✅ Saved {done} change{'' if done == 1 else 's'} to your trips."
+                             + (f" {len(ops) - done} were for trips this computer doesn't have." if done < len(ops) else ""),
+                             self.main_kb())
         if act == "pause":
             self.store.cfg["paused"] = bool(d.get("on"))
             self.store.save()
@@ -518,7 +527,8 @@ class Bot:
         if act == "pax":
             return self.refresh_passengers()
         if act == "del":
-            self.store.delete_trip(str(d.get("id")))
+            if not self.store.delete_trip(str(d.get("id"))):
+                return self.send(NOT_HERE, self.main_kb())
             return self.send("🗑 Trip deleted.", self.main_kb())
         if act == "account":
             try:

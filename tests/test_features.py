@@ -252,6 +252,20 @@ telegram.psutil = None
 assert telegram.machine_text(None, time.time()) == "" and "v" in bot.health_text({"live": True})
 telegram.psutil = real_psutil
 
+# ---- a Mini App opened from the other computer's message: its trip ids aren't here, so the bot says so (15 Dec)
+calls.clear()
+keep = store.upsert_trip({"from": {"code": "2900790", "name": "A"}, "to": {"code": "2900000", "name": "B"},
+                          "dates": ["2099-01-03"], "classes": [], "passengers": [], "mode": "notify"})
+for body in ({"a": "del", "id": "elsewhere"}, {"a": "toggle", "id": "elsewhere", "active": False},
+             {"a": "batch", "ops": [{"a": "del", "id": "elsewhere"}]}):
+    bot._webapp({"web_app_data": {"data": json.dumps(body)}})
+wait(3)
+assert all("isn't on the bot that's running now" in m["text"] for m in by("sendMessage")) and len(by("sendMessage")) == 3, by("sendMessage")
+calls.clear()
+bot._webapp({"web_app_data": {"data": json.dumps({"a": "batch", "ops": [{"a": "del", "id": keep["id"]}, {"a": "del", "id": "elsewhere"}]})}})
+wait(1)
+assert store.trip(keep["id"]) is None and "Saved 1 change" in by("sendMessage")[0]["text"] and "1 were for trips" in by("sendMessage")[0]["text"]
+
 # ---- live link: encrypted both ways; only fresh, known commands from someone with the key run
 from uzrailbot import remote  # noqa: E402
 assert {"paylink", "paytap"} <= remote.COMMANDS
@@ -265,7 +279,10 @@ same = cmd(a="pause", on=False)
 assert live.command(same) and not live.command(same), "the same command must not run twice"
 assert not live.command(cmd(a="account", email="x", pw="y")), "the password never goes over the live link"
 assert not live.command(remote.seal(os.urandom(32), {"a": "pause", "ts": time.time(), "n": "z"})), "wrong key"
+calls.clear()
 assert not live.command(remote.seal(live.key, {"a": "pause", "ts": time.time() - 3600, "n": "old"})), "too old"
+wait(1)
+assert "wasn't applied: it arrived 60 min late" in by("sendMessage")[0]["text"], "a dropped change is said out loud"
 assert len(ran) == 2
 bot._webapp = real_webapp
 link = live.link()
