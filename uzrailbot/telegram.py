@@ -1217,16 +1217,11 @@ class Bot:
 
     def expired(self, h):
         if h.get("msg_id"):
-            trip = self.store.trip(h["trip"])
-            kb = None
-            if trip:
-                kb = {"inline_keyboard": [[{"text": "▶️ Try again?",
-                                             "callback_data": f"tresume1:{h['trip']}"}]]}
-            self.edit(h["msg_id"], "⌛ This reservation expired unpaid; the seats were released.", kb)
+            self.edit(h["msg_id"], "⌛ This reservation expired unpaid; the seats were released.")
         who = ", ".join(H(n) for n in h.get("names") or []) or "these passengers"
         self.send(f"⌛ The hold on train {H(h['train'])} (car {H(h['car'])}, seat{'s' if len(h.get('seats') or []) > 1 else ''} {H(', '.join(h.get('seats') or []) or '?')}) "
-                  f"expired unpaid and went back on sale. I paused this trip to avoid immediately re-booking it. "
-                  f"Press “Try again?” on the reservation message when you're ready to resume searching for {who}.")
+                  f"expired unpaid and went back on sale. I'm searching again for {who}, and I'll grab the seat if it "
+                  "shows up again.")
 
     def released(self, h, reason):
         if h.get("msg_id"):

@@ -32,7 +32,6 @@ ATTEMPTS_PER_DETECTION = 3
 HOLD_UPDATE_EVERY = 60       # countdown message refresh
 PAID_STATES = ("PAYMENT_SUCCESS", "ORDER_COMPLETED_SUCCESSFULLY", "ORDER_COMPLETED")
 TZ_TASHKENT = dt.timezone(dt.timedelta(hours=5))
-SEARCH_BLOCK_PROBE_EVERY = 900.0
 
 
 def today_tashkent() -> str:
@@ -137,9 +136,6 @@ class Engine:
         self.client_lock = threading.RLock()   # one login at a time (the poller, Telegram and the app all call it)
         self.warm_at = 0.0                     # last time we logged in just to load the saved passengers
         self._alerted = {}
-        self.search_blocked_until = 0.0
-        self.search_blocked_alerted = False
-        self.unpaid_block_until = 0.0
 
     # ---------------------------------------------------------------- lifecycle
     def start(self):
@@ -218,9 +214,6 @@ class Engine:
         try:
             self.friends = {str(f["friendId"]): f for f in client.friends()}
             self.friends_at = time.time()
-        except Maintenance as e:
-            log.debug("saved passengers maintenance: %s", e)
-            self.friends_at = time.time() - 600
         except EticketError as e:
             log.warning("saved passengers: %s", e)
         return self.friends
@@ -333,14 +326,6 @@ class Engine:
                         if d >= today:
                             keys.setdefault((t["from"]["code"], t["to"]["code"], d), []).append(t)
                 now = time.monotonic()
-                if now < self.search_blocked_until:
-                    self._set("blocked", "train search blocked; next probe in "
-                              f"{max(1, round(self.search_blocked_until - now))} s")
-                    time.sleep(1)
-                    continue
-                probe = self.search_blocked_until > 0 and now >= self.search_blocked_until
-                if probe:
-                    self.search_blocked_until = now + SEARCH_BLOCK_PROBE_EVERY
                 for k, ts in keys.items():
                     interval = BASE_INTERVAL / max(t["speed"] for t in ts)
                     if k in self.inflight or now < self.next_due.get(k, 0) or now < self.backoff.get(k, 0):
@@ -349,8 +334,6 @@ class Engine:
                     self.inflight.add(k)
                     if not self._submit(self._check, k, ts):
                         self.inflight.discard(k)
-                    if probe:
-                        break
                 if self.status["state"] in ("starting", "idle", "setup", "paused", "error", "maintenance"):
                     self._set("watching", f"{len(keys)} route-date(s)")
                 self.status["live"] = bool(self.live and self.live.connected)
@@ -374,10 +357,6 @@ class Engine:
             self.status["last_check"] = time.time()
             self.status["checks"] += 1
             self.fail_streak = 0
-            if self.search_blocked_until > 0:
-                self.search_blocked_until = 0.0
-                self.search_blocked_alerted = False
-                self.ui.info("Train searching has automatically resumed.")
             if self.offline_alerted:
                 self.offline_alerted = False
                 self.ui.info("Connection to the railway site is back. Watching again.")
@@ -388,16 +367,6 @@ class Engine:
             self.backoff[key] = time.monotonic() + 60
             self._set("maintenance", str(e))
             self._alert_once("maint", "The railway site is in maintenance; I'll keep trying every minute.", 3600)
-            return
-        except eticket.SearchBlocked as e:
-            self.search_blocked_until = time.monotonic() + SEARCH_BLOCK_PROBE_EVERY
-            self.backoff[key] = self.search_blocked_until
-            self._set("blocked", "train search refused by the railway (HTTP 403)")
-            rec.ev("search_blocked", key=list(key), until=round(time.time() + SEARCH_BLOCK_PROBE_EVERY))
-            if not self.search_blocked_alerted:
-                self.search_blocked_alerted = True
-                self.ui.problem("The railway blocked train searches. Automatic polling is paused for 15 minutes; "
-                                "one probe will run when the pause expires.")
             return
         except RateLimited:
             self.backoff[key] = time.monotonic() + 30
@@ -454,8 +423,6 @@ class Engine:
                 if (fresh or (first and hits)) and time.time() - self.last_notice.get((trip["id"], date), 0) > 20:
                     self.last_notice[(trip["id"], date)] = time.time()
                     self.ui.seats_found(trip, date, hits)
-            elif (self.store.state["holds"] or time.monotonic() < self.unpaid_block_until):
-                continue
             elif hits and self.client.budget.cooling(eticket.RESERVE_PATH):
                 # Booking now would only be refused by our own pause (and used to log a false "missed"): keep
                 # watching, book on the first check after the pause.
@@ -740,11 +707,6 @@ class Engine:
             msg = str(e)
             rec.ev("reserve_refused", train=hit["number"], car=car["number"], range=seats_range,
                    status=e.status, message=msg[:300])
-            if e.status == 409 and "unpaid" in msg.lower():
-                self.unpaid_block_until = time.monotonic() + 720.0
-                self._alert_once(f"unpaid-{trip['id']}",
-                                 "The railway says there is already an unpaid reservation. "
-                                 "Booking is paused until the active hold clears.", 600)
             if e.status == 400:
                 self._alert_once(f"refused-{trip['id']}-{msg[:40]}", f"The railway refused a booking: {msg}")
             return None
@@ -893,7 +855,6 @@ class Engine:
                         # No renewals: the seat goes back on sale and these passengers are searched for again,
                         # so the watcher simply catches it (or another seat) when it shows up.
                         self._drop_hold(oid, "expired")
-                        self.store.set_trip_active(h["trip"], False)
                         self.ui.expired(h)
                     elif time.time() - h.get("last_update", 0) >= HOLD_UPDATE_EVERY:
                         h["last_update"] = time.time()
@@ -924,8 +885,6 @@ class Engine:
     def _drop_hold(self, oid, why):
         with self.store.lock:
             h = self.store.state["holds"].pop(oid, None)
-            if not self.store.state["holds"]:
-                self.unpaid_block_until = 0.0
             self.store.save()
         if h:
             rec.ev("hold_end", order=oid, why=why)

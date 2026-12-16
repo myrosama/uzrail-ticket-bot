@@ -319,16 +319,8 @@ To ship an update to every installed copy, raise `__version__` in `uzrailbot/__i
 Pushes without a version change don't trigger updates. The mini app updates for everyone as soon as GitHub
 Pages publishes it.
 
-### v0.6.6 reliability update
-
-- Train-search HTTP 403 responses now pause all search polling for 15 minutes, then allow one probe instead of
-  repeatedly retrying after a CSRF refresh.
-- Booking waits while a local hold or known unpaid-reservation block is active. An unpaid expired hold pauses its
-  trip and offers a Telegram button to resume it deliberately.
-- Telegram bot tokens are scrubbed from structured session events, application logs, and recorded tracebacks.
-- The railway transport remains the existing `requests` client. This release does not attempt to disguise
-  automated requests as a browser; if the railway continues returning 403, searching stays paused except for
-  the controlled probe.
+Version 0.6.7 restores the v0.6.5 implementation after the v0.6.6 rollback. It is numbered higher so managed
+v0.6.6 installs can receive the rollback through the normal updater.
 
 </details>
 

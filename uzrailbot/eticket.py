@@ -35,7 +35,6 @@ ENDPOINT_MIN_GAP = {"/api/v3/universal-orders/get-snapshot": 1.0}   # seconds be
 COOLDOWN_429 = 30.0            # pause an endpoint this long after a 429 ...
 COOLDOWN_429_MAX = 300.0       # ... doubling while the 429s keep coming (live 8 Nov: a lock lasted 6+ minutes)
 RESERVE_PATH = "/api/v3/universal-orders/reserve"
-SEARCH_PATH = "/api/v3/handbook/trains/list"
 
 log = logging.getLogger("uzrailbot.eticket")
 
@@ -117,11 +116,6 @@ class RateLimited(EticketError):
     pass
 
 
-class SearchBlocked(EticketError):
-    """Raised when train searches are refused by the railway WAF."""
-    pass
-
-
 def jwt_exp(token: str) -> float:
     try:
         part = token.split(".")[1]
@@ -176,7 +170,7 @@ class Client:
         self._csrf_ready = True
 
     def request(self, method: str, path: str, body=None, auth: bool = False, timeout: float = 15,
-                _retry: bool = True, priority: bool = False):
+                _retry: bool = True, priority: bool = False) -> requests.Response:
         if not self._csrf_ready:
             with self._lock:
                 if not self._csrf_ready:
@@ -190,24 +184,21 @@ class Client:
         try:
             r = self.s.request(method, BASE + path, json=body, headers=headers, timeout=timeout)
         except requests.RequestException as e:
-            is_conn = isinstance(e, requests.ConnectionError)
             rec.ev("http_fail", path=path, ms=round((time.perf_counter() - t0) * 1000), error=type(e).__name__,
-                   retry=_retry and is_conn)
-            if not _retry or not is_conn:
+                   retry=_retry and isinstance(e, requests.ConnectionError))
+            # The server closes idle keep-alive connections after ~1 s; the first request on such a
+            # connection fails at once. Resend once on a fresh connection.
+            if not _retry or not isinstance(e, requests.ConnectionError):
                 raise
-            # The server closes idle keep-alive connections after ~1 s; resend once on a fresh connection.
             return self.request(method, path, body, auth, timeout, _retry=False, priority=priority)
         rec.ev("http", m=method, path=path, status=r.status_code, ms=round((time.perf_counter() - t0) * 1000),
                bytes=len(r.content))
         if r.status_code == 401 and auth and _retry:
             self.login()
             return self.request(method, path, body, auth, timeout, _retry=False, priority=priority)
-        if r.status_code == 403:
-            if path == SEARCH_PATH:
-                raise SearchBlocked("train search refused (HTTP 403): " + _message(r), 403, r.text)
-            if _retry:
-                self._csrf()
-                return self.request(method, path, body, auth, timeout, _retry=False, priority=priority)
+        if r.status_code == 403 and _retry:
+            self._csrf()
+            return self.request(method, path, body, auth, timeout, _retry=False, priority=priority)
         if r.status_code == 424:
             raise Maintenance("the railway site is in maintenance: " + _message(r), 424, r.text)
         if r.status_code == 429:

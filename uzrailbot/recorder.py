@@ -5,47 +5,13 @@ from __future__ import annotations
 
 import datetime as dt
 import json
-import logging
 import os
-import re
 import threading
 import time
-import traceback
 
 from . import paths
 
 KEEP_SESSIONS = 20
-_BOT_TOKEN_RE = re.compile(r"\bbot\d+:[A-Za-z0-9_-]{20,}")
-
-
-def scrub_secrets(text: str) -> str:
-    return _BOT_TOKEN_RE.sub("bot<TOKEN>", str(text))
-
-
-def _scrub_obj(val):
-    if isinstance(val, str):
-        return scrub_secrets(val)
-    if isinstance(val, dict):
-        return {k: _scrub_obj(v) for k, v in val.items()}
-    if isinstance(val, list):
-        return [_scrub_obj(v) for v in val]
-    return val
-
-
-class SecretFilter(logging.Filter):
-    def filter(self, record: logging.LogRecord) -> bool:
-        record.msg = scrub_secrets(str(record.msg))
-        if record.args:
-            if isinstance(record.args, dict):
-                record.args = _scrub_obj(record.args)
-            elif isinstance(record.args, tuple):
-                record.args = tuple(_scrub_obj(a) for a in record.args)
-        if record.exc_info:
-            record.exc_text = scrub_secrets("".join(traceback.format_exception(*record.exc_info)))
-            record.exc_info = None
-        elif record.exc_text:
-            record.exc_text = scrub_secrets(record.exc_text)
-        return True
 
 
 class Recorder:
@@ -74,7 +40,7 @@ class Recorder:
             return
         now = time.time()
         row = {"t": dt.datetime.fromtimestamp(now).strftime("%H:%M:%S.%f")[:-3], "ts": round(now, 3), "kind": kind}
-        row.update(_scrub_obj(data))
+        row.update(data)
         line = json.dumps(row, ensure_ascii=False, default=str)
         with self.lock:
             try:
