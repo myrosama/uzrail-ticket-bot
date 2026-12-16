@@ -100,7 +100,8 @@ class App:
         self.engine.start()
         self.engine.wait_account()               # so the keyboard's Mini App link already lists the passengers
         was = os.environ.get("UZRAILBOT_JUST_UPDATED")
-        self.bot.send(f"🔄 Updated to v{__version__} (was v{was}). Watching again." if was else
+        again = "Paused." if self.store.cfg.get("paused") else "Watching again."
+        self.bot.send(f"🔄 Updated to v{__version__} (was v{was}). {again}" if was else
                       f"🟢 UzRail Bot v{__version__} started on your PC.", self.bot.main_kb())
         threading.Thread(target=telemetry.upload, args=(self.store,), daemon=True).start()   # earlier sessions
         log.info("services started")

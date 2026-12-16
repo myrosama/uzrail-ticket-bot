@@ -30,6 +30,13 @@ log = logging.getLogger("uzrailbot.engine")
 BASE_INTERVAL = 0.8          # seconds between checks of one route+date at speed 1
 ATTEMPTS_PER_DETECTION = 3
 HOLD_UPDATE_EVERY = 60       # countdown message refresh
+SEARCH_REFUSED_WAIT = 900    # a route-date whose search the railway refuses (403) is asked again after this
+RETIRED = ("UzRail Bot is retired. Since 16 December the railway site refuses train searches from scripts, so I can't "
+           "find or book seats any more, and a stream of refused searches can get your railway account locked. "
+           "I've paused myself. Seats I already hold stay held, and you can still pay for them.\n\n"
+           "If you still want to keep me running in case the railway lifts the block, send /resume. While searches "
+           "are refused I try each trip date once every 15 minutes, and I go back to normal by myself if they work "
+           "again.\n\nTo uninstall me, see github.com/myrosama/uzrail-ticket-bot")
 PAID_STATES = ("PAYMENT_SUCCESS", "ORDER_COMPLETED_SUCCESSFULLY", "ORDER_COMPLETED")
 TZ_TASHKENT = dt.timezone(dt.timedelta(hours=5))
 
@@ -139,8 +146,19 @@ class Engine:
 
     # ---------------------------------------------------------------- lifecycle
     def start(self):
+        self._retire_once()
         threading.Thread(target=self._poll_loop, name="poller", daemon=True).start()
         threading.Thread(target=self._hold_loop, name="holds", daemon=True).start()
+
+    def _retire_once(self):
+        """v0.6.8: pause every install once and say why. /resume afterwards sticks (the flag stays set)."""
+        if self.headless or self.store.cfg.get("retired_notice"):
+            return
+        self.store.cfg["retired_notice"] = True
+        self.store.cfg["paused"] = True
+        self.store.save()
+        rec.ev("retired_pause")
+        self.ui.problem(RETIRED)
 
     def stop(self):
         self.stop_ev.set()
@@ -373,6 +391,15 @@ class Engine:
             self._set("error", "the railway site asked us to slow down (30 s pause)")
             return
         except Exception as e:
+            if getattr(e, "status", None) == 403:
+                # Since 16 Dec the railway refuses searches from scripts. Retrying after 2 s sent ~10,000 refused
+                # requests an hour (server, 16 Dec): ask again in 15 minutes instead.
+                self.backoff[key] = time.monotonic() + SEARCH_REFUSED_WAIT
+                self._set("offline", "the railway refuses train searches; trying each date every 15 minutes")
+                rec.ev("search_refused", key=list(key))
+                self._alert_once("search-403", "The railway refused the train search, so I'll try each trip date "
+                                 "once every 15 minutes until it works again.", 6 * 3600)
+                return
             self.backoff[key] = time.monotonic() + 2
             self.status["detail"] = f"check failed: {type(e).__name__}"
             rec.ev("check_fail", key=list(key), error=f"{type(e).__name__}: {e}"[:200])

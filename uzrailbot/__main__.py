@@ -133,7 +133,8 @@ def run():
     from .updater import Updater
     Updater(store, lambda: not store.state.get("holds") and not engine.booking and not engine.moving_pax,
             stop_all).start()
-    bot.send("🟢 Bot started on your PC. " + ("Watching your trips." if store.trips() else "Tap ➕ New trip."),
+    bot.send("🟢 Bot started on your PC. " + ("Paused." if store.cfg.get("paused") else
+                                             "Watching your trips." if store.trips() else "Tap ➕ New trip."),
              bot.main_kb())
     last = None
     try:

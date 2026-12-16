@@ -466,3 +466,43 @@ try:
 finally:
     eticket.Client, eticket.Live = real_client, real_live
 print("account change race: all checks passed")
+
+
+# ---- v0.6.8: the bot is retired. The first start pauses it and says why, once, and /resume afterwards sticks. A
+# refused search (403) waits 15 minutes instead of 2 s, isn't taken for a dead connection, and a normal answer brings
+# the checks back.
+notes = Notes()
+er = Engine(store, notes)
+store.cfg.pop("retired_notice", None)
+store.cfg["paused"] = False
+er._retire_once()
+er._retire_once()
+assert store.cfg["paused"] and notes.seen.count("problem") == 1, notes.seen
+store.cfg["paused"] = False                      # the user sent /resume
+er._retire_once()
+assert not store.cfg["paused"], "a restart after /resume must not pause again"
+
+
+class Refused(FakeClient):
+    ok = False
+
+    def trains(self, date, frm, to, timeout=10):
+        if self.ok:
+            return []
+        raise eticket.EticketError("train list: Please reload the page and start your search again.", 403)
+
+
+er.client = Refused()
+rtrip = store.upsert_trip({"from": {"code": "2900000", "name": "TASHKENT"}, "to": {"code": "2900790", "name": "URGENCH"},
+                           "dates": ["2099-12-20"], "classes": ["3П"], "passengers": ["1"], "mode": "buy"})
+rkey = ("2900000", "2900790", "2099-12-20")
+for _ in range(3):
+    er.inflight.add(rkey)
+    er._check(rkey, [rtrip])
+assert er.backoff[rkey] - time.monotonic() > 890 and rkey not in er.inflight, "next try in 15 minutes"
+assert er.status["state"] == "offline" and notes.seen.count("problem") == 2, (er.status, notes.seen)
+assert er.fail_streak == 0, "a refusal is not a dead internet connection"
+er.client.ok = True
+er._check(rkey, [rtrip])
+assert er.status["state"] == "watching", er.status
+print("retirement: all checks passed")

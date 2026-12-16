@@ -20,8 +20,8 @@ Runs on your own computer, controlled from your own Telegram bot. Free and open 
 
 > [!WARNING]
 > **The bot stopped working on 16 December 2026 and is no longer maintained.** The railway site now refuses
-> train searches from scripts, so the bot can't see seats, let alone book them. If it still runs on your
-> computer, please stop it and uninstall it. [What happened, and how to remove it](#status-december-2026)
+> train searches from scripts, so the bot can't see seats, let alone book them. Version 0.6.8, the last one,
+> pauses every copy once and says why in Telegram. [What happened, how to keep it or remove it](#status-december-2026)
 
 ## Status, December 2026
 
@@ -32,9 +32,24 @@ scripts apart. Every part of the bot depends on that search, Notify only trips a
 No fix is planned: the only way around the block would be to disguise the bot as a browser, and this project
 won't do that.
 
-Please stop the bot if it is still running. Until you do, it keeps sending searches the railway refuses,
-thousands an hour, and that can get your railway account locked. Send `/pause` to your Telegram bot or choose
-**Quit** in the tray menu, then uninstall it:
+Running copies update themselves to version 0.6.8 within six hours. It pauses the bot and sends you one
+Telegram message about it. While paused, nothing is searched or booked, seats it already holds stay held, and
+you can still pay for them. Older versions that keep running send thousands of refused searches an hour, which
+can get your railway account locked.
+
+### If you still want to use it
+
+Send `/resume` to your Telegram bot, or tap **Resume** in the app or the Mini App. The bot then watches your
+trips as before. While the railway refuses searches, it tries each trip date once every 15 minutes instead of
+every second, and it goes back to normal by itself if searching works again. Use it at your own risk: the
+railway may still lock accounts that book automatically.
+
+New downloads still work. The [install commands](#install) set it up as before on a new computer, and a new
+copy starts paused with the same message.
+
+### Removing it
+
+Choose **Quit** in the tray menu, then run the uninstaller:
 
 - **Windows:** `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/myrosama/uzrail-ticket-bot/main/install.ps1))) -Uninstall`
 - **macOS / Linux:** `curl -fsSL https://raw.githubusercontent.com/myrosama/uzrail-ticket-bot/main/install.sh | bash -s -- --uninstall`
@@ -44,13 +59,13 @@ Your settings folder stays behind; delete it to remove everything, including you
 ### What the bot did
 
 The first real catch came on 7 November: a plaskart seat on a sold-out Tashkent to Urgench train, held 3.3 s
-after it appeared on the site. Over the next six weeks the bot went through 18 versions. It gained a Telegram
-Mini App, Pay links to Hamkorbank's own page with the ticket PDF sent to the chat, a desktop app for Windows,
-macOS and Linux, and a server mode for anyone whose computer can't stay on.
+after it appeared on the site. Over the next six weeks the bot went through 19 versions and made more than 120
+bookings for the people who used it. It gained a Telegram Mini App, Pay links to Hamkorbank's own page with the
+ticket PDF sent to the chat, a desktop app for Windows, macOS and Linux, and a server mode for anyone whose
+computer can't stay on.
 
-The usage logs people chose to share, from 11 November to 16 December, cover 7 computers and about 554,000
-checks of the railway site. In that time the bot held 36 seats on sold-out trains, the fastest 1.1 s after it
-spotted the seat. Only 3 of those seats were paid for.
+Many users never shared usage logs, so the logs only show part of it. The ones that were shared cover about
+554,000 checks of the railway site, and the fastest catch in them came 1.1 s after the bot spotted the seat.
 
 The railway tightened its rules over the same weeks. In late November it began refusing a second pending
 booking for the same passenger. On 14 December it stopped new bookings while an account has an unpaid one.
