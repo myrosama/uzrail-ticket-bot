@@ -12,7 +12,7 @@ import threading
 import time
 
 from . import __version__, eticket, paths, telemetry
-from .recorder import rec
+from .recorder import SecretFilter, rec
 from .store import Store
 from .telegram import TgApi, TgError
 
@@ -31,6 +31,9 @@ def setup_logging(console: bool = True):
     for noisy in ("websocket", "urllib3"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
     root.addHandler(_ToRecorder(logging.ERROR))
+    secret_filter = SecretFilter()
+    for handler in root.handlers:
+        handler.addFilter(secret_filter)
 
 
 class _ToRecorder(logging.Handler):
@@ -39,7 +42,7 @@ class _ToRecorder(logging.Handler):
     def emit(self, record):
         exc = record.exc_info[1] if record.exc_info else None
         rec.ev("error", where=record.name, msg=record.getMessage()[:200],
-               exc=f"{type(exc).__name__}: {exc}"[:200] if exc else None)
+               exc=(record.exc_text or f"{type(exc).__name__}: {exc}")[:200] if exc or record.exc_text else None)
 
 
 # ---------------------------------------------------------------- setup (bot token + owner id)
