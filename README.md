@@ -18,6 +18,51 @@ Runs on your own computer, controlled from your own Telegram bot. Free and open 
 
 </div>
 
+> [!WARNING]
+> **The bot stopped working on 16 December 2026 and is no longer maintained.** The railway site now refuses
+> train searches from scripts, so the bot can't see seats, let alone book them. If it still runs on your
+> computer, please stop it and uninstall it. [What happened, and how to remove it](#status-december-2026)
+
+## Status, December 2026
+
+Since 16 December 2026, around 10:46 Tashkent time, eticket.uzrailpass.uz answers every train search the bot
+sends with HTTP 403 and "Please reload the page and start your search again". It does this whether you are
+logged in or not. The same search typed into a normal browser still works, so the site now tells people and
+scripts apart. Every part of the bot depends on that search, Notify only trips as much as Auto-buy ones.
+No fix is planned: the only way around the block would be to disguise the bot as a browser, and this project
+won't do that.
+
+Please stop the bot if it is still running. Until you do, it keeps sending searches the railway refuses,
+thousands an hour, and that can get your railway account locked. Send `/pause` to your Telegram bot or choose
+**Quit** in the tray menu, then uninstall it:
+
+- **Windows:** `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/myrosama/uzrail-ticket-bot/main/install.ps1))) -Uninstall`
+- **macOS / Linux:** `curl -fsSL https://raw.githubusercontent.com/myrosama/uzrail-ticket-bot/main/install.sh | bash -s -- --uninstall`
+
+Your settings folder stays behind; delete it to remove everything, including your saved railway login.
+
+### What the bot did
+
+The first real catch came on 7 November: a plaskart seat on a sold-out Tashkent to Urgench train, held 3.3 s
+after it appeared on the site. Over the next six weeks the bot went through 18 versions. It gained a Telegram
+Mini App, Pay links to Hamkorbank's own page with the ticket PDF sent to the chat, a desktop app for Windows,
+macOS and Linux, and a server mode for anyone whose computer can't stay on.
+
+The usage logs people chose to share, from 11 November to 16 December, cover 7 computers and about 554,000
+checks of the railway site. In that time the bot held 36 seats on sold-out trains, the fastest 1.1 s after it
+spotted the seat. Only 3 of those seats were paid for.
+
+The railway tightened its rules over the same weeks. In late November it began refusing a second pending
+booking for the same passenger. On 14 December it stopped new bookings while an account has an unpaid one.
+Two days later came the search block.
+
+### Thank you
+
+Thank you to everyone who installed it, sent a problem report or left usage logs on. Your reports led to
+several of the December fixes, including Pay links that died after ten minutes and Macs that never received a
+Pay button. The code stays here under the MIT license for anyone curious how it worked; the rest of this page
+describes the bot as it was.
+
 > [!NOTE]
 > **Unofficial.** It sends the same requests as the eticket.uzrailpass.uz website, using your own account.
 > Automated booking may be against the site's terms; use it at your own risk. It never pays by itself: you
